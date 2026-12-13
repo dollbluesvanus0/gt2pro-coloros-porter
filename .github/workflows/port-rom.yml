@@ -1,0 +1,200 @@
+name: Port ROM
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_rom_url:
+        description: "Base RMX3300/RMX3301 stock ROM URL or share link"
+        required: true
+        type: string
+      port_rom_url:
+        description: "Donor ColorOS/OxygenOS 16-17 ROM URL or share link"
+        required: true
+        type: string
+      second_port_rom_url:
+        description: "Optional second donor ROM URL (e.g. Global/EU OOS hybrid donor)"
+        required: false
+        default: ""
+        type: string
+      port_parts:
+        description: "Optional override for ported partitions (space/comma separated; empty uses port.toml defaults)"
+        required: false
+        default: ""
+        type: string
+      runner:
+        description: "GitHub Actions runner target"
+        required: false
+        default: "ubuntu-24.04"
+        type: choice
+        options:
+          - ubuntu-24.04
+          - self-hosted
+      pack_method:
+        description: "Output package format"
+        required: false
+        default: "ota"
+        type: choice
+        options:
+          - ota
+          - fastboot
+      ota_pre_device:
+        description: "OTA metadata pre-device assertion"
+        required: false
+        default: "RED8ACL1"
+        type: string
+      kernel_release_tag:
+        description: "Kernel release tag in dollbluesvanus0/android_kernel_common_oneplus_sm8450 ('latest', tag, or 'local')"
+        required: false
+        default: "latest"
+        type: string
+      enable_play_integrity_preset:
+        description: "Bundle Play Integrity preset (susfs4ksu + ReZygisk + PlayIntegrityFork)"
+        required: false
+        default: true
+        type: boolean
+      teesim_payload_url:
+        description: "Optional TEESimulator payload URL"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  port-rom:
+    name: Port ColorOS/OOS ROM (${{ inputs.pack_method }})
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 240
+    steps:
+      - name: Validate secrets and free disk space
+        env:
+          PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PIXELDRAIN_API_KEY:-}" ]; then
+            echo "::error::Missing required secret PIXELDRAIN_API_KEY."
+            exit 1
+          fi
+
+          avail_kb="$(df -Pk . | awk 'NR==2 {print $4}')"
+          avail_gib="$(( avail_kb / 1024 / 1024 ))"
+          echo "Available disk space: ${avail_gib} GiB"
+          if [ "$avail_gib" -lt 30 ]; then
+            echo "::error::Insufficient free disk space (${avail_gib} GiB < 30 GiB required)."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        env:
+          BASE_ROM_URL: ${{ inputs.base_rom_url }}
+          PORT_ROM_URL: ${{ inputs.port_rom_url }}
+          SECOND_PORT_ROM_URL: ${{ inputs.second_port_rom_url }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            aria2 \
+            openjdk-21-jre-headless \
+            zip \
+            unzip \
+            p7zip-full \
+            zstd \
+            android-sdk-libsparse-utils \
+            python3-requests \
+            python3-tqdm
+
+          need_playwright=0
+          for url in "$BASE_ROM_URL" "$PORT_ROM_URL" "$SECOND_PORT_ROM_URL"; do
+            if [ -n "$url" ] && [[ ! "$url" =~ ^https?:// ]]; then
+              need_playwright=1
+              break
+            fi
+          done
+
+          if [ "$need_playwright" -eq 1 ]; then
+            echo "Non-HTTP(S) ROM input detected; installing Playwright Chromium..."
+            python3 -m pip install --break-system-packages --no-cache-dir playwright
+            python3 -m playwright install --with-deps chromium
+          else
+            echo "All ROM inputs are direct HTTP(S) URLs; skipping Playwright Chromium."
+          fi
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            tools-rust/target
+          key: ${{ runner.os }}-coloros-tools-${{ hashFiles('tools-rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-coloros-tools-
+
+      - name: Build and stage coloros-tools
+        run: |
+          set -euo pipefail
+          cargo build --release --manifest-path tools-rust/Cargo.toml
+          mkdir -p bin/linux-x86_64
+          install -m 0755 tools-rust/target/release/coloros-tools bin/linux-x86_64/coloros-tools
+          bin/linux-x86_64/coloros-tools --help >/dev/null
+
+      - name: Run pre-flight unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Run ROM porter
+        env:
+          PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
+          PI_KEYBOX_XML_B64: ${{ secrets.PI_KEYBOX_XML_B64 }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PORT_BASE_ROM_URL: ${{ inputs.base_rom_url }}
+          PORT_PORT_ROM_URL: ${{ inputs.port_rom_url }}
+          PORT_SECOND_PORT_ROM_URL: ${{ inputs.second_port_rom_url }}
+          INPUT_PORT_PARTS: ${{ inputs.port_parts }}
+          PORT_PACK_METHOD: ${{ inputs.pack_method }}
+          PORT_OTA_PRE_DEVICE: ${{ inputs.ota_pre_device }}
+          PORT_KERNEL_RELEASE_TAG: ${{ inputs.kernel_release_tag }}
+          PORT_ENABLE_PLAY_INTEGRITY_PRESET: ${{ inputs.enable_play_integrity_preset }}
+          PORT_TEESIM_PAYLOAD_URL: ${{ inputs.teesim_payload_url }}
+        run: |
+          set -euo pipefail
+
+          keybox_tmp=""
+          cleanup() {
+            if [ -n "$keybox_tmp" ] && [ -f "$keybox_tmp" ]; then
+              rm -f "$keybox_tmp"
+            fi
+          }
+          trap cleanup EXIT
+
+          if [ -n "${PI_KEYBOX_XML_B64:-}" ]; then
+            keybox_tmp="$(mktemp /tmp/pi_keybox.XXXXXX.xml)"
+            chmod 600 "$keybox_tmp"
+            printf '%s' "$PI_KEYBOX_XML_B64" | base64 -d > "$keybox_tmp"
+            export PORT_PI_KEYBOX_PATH="$keybox_tmp"
+          fi
+
+          if [ -n "${INPUT_PORT_PARTS:-}" ]; then
+            export PORT_PORT_PARTS="$INPUT_PORT_PARTS"
+          fi
+
+          mkdir -p out
+          python3 -m porter 2>&1 | tee out/port.log
+
+      - name: Show failure logs
+        if: failure()
+        run: |
+          echo "=== Disk usage ==="
+          df -h .
+          if [ -f out/port.log ]; then
+            echo "=== Last 200 lines of out/port.log ==="
+            tail -n 200 out/port.log
+          fi
+          echo "=== Output directory ==="
+          ls -la out/ 2>/dev/null || true

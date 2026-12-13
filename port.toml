@@ -1,0 +1,84 @@
+# Declarative configuration for Realme GT 2 Pro (RMX3300 / RMX3301 / RE547F / RED8ACL1)
+# ColorOS / OxygenOS 16-17 ROM Porter
+#
+# Precedence: CLI flags > PORT_* environment variables > port.toml > built-in defaults.
+
+[rom]
+# Base (stock RMX3300/RMX3301) and Port (donor ColorOS/OOS 16-17) ROM URLs or local paths
+base_rom_url = ""
+port_rom_url = ""
+# Optional second donor ROM (e.g. Global/EU OOS donor for hybrid apps/overlays)
+second_port_rom_url = ""
+# Partitions ported from donor ROM
+port_parts = [
+    "system",
+    "system_ext",
+    "product",
+    "my_product",
+    "my_engineering",
+    "my_stock",
+    "my_heytap",
+    "my_carrier",
+    "my_region",
+    "my_bigball",
+    "my_manifest",
+    "my_company",
+    "my_preload",
+]
+
+[pack]
+# Packaging method: "ota" (Recovery payload.bin ZIP) or "fastboot" (super.zst + flash scripts)
+pack_method = "ota"
+# OTA metadata pre-device assertion for Realme GT 2 Pro
+ota_pre_device = "RED8ACL1"
+# OTA payload engine: "auto" | "rust" | "delta" | "stock"
+ota_engine = "auto"
+# EROFS compression algorithm/level (e.g. "lz4hc,12", "lz4hc,9", "lz4")
+erofs_compression = "lz4hc,12"
+# Payload compression for rust payload-gen: "fast-xz" | "xz" | "bz2" | "none"
+payload_compression = "fast-xz"
+# Repack partitions as EXT4 (read-write) instead of EROFS
+repack_with_ext4 = false
+# Strip forceencrypt from fstab
+remove_data_encryption = false
+# Concurrency: "auto" or integer string "1".."32"
+pack_jobs = "auto"
+patch_jobs = "auto"
+
+[kernel]
+# GitHub release tag in susfs_module_repo for synchronized AnyKernel3 + susfs4ksu ("latest", tag, or "local")
+kernel_release_tag = "latest"
+susfs_module_repo = "dollbluesvanus0/android_kernel_common_oneplus_sm8450"
+# Optional local overrides (AnyKernel3 .zip, raw Image, or .img)
+custom_kernel = ""
+custom_recovery = ""
+custom_dtbo = ""
+custom_vendor_boot = ""
+
+[play_integrity]
+# Automatically bundle susfs4ksu + ReZygisk + PlayIntegrityFork modules
+enable_play_integrity_preset = true
+rezygisk_repo = "PerformanC/ReZygisk"
+pif_repo = "osm0sis/PlayIntegrityFork"
+# Optional TEESimulator payload URL and attestation keybox path (never commit keybox.xml!)
+teesim_payload_url = ""
+pi_keybox_path = ""
+# KernelSU Manager GitHub Actions run ID or "latest"
+ksu_manager_run_id = "latest"
+ksu_manager_sha256 = ""
+
+[apps]
+install_via = true
+install_play_store = true
+install_kernelsu = true
+install_keyboard = true
+
+[tweaks]
+# Compile core UI apps (SystemUI/OplusLauncher) once on first unlocked boot
+ui_boot_dexopt = true
+# Reduce logd ring buffer size and disable flow-control load profiling
+logd_lite = true
+logd_size = "256K"
+
+[upload]
+pixeldrain_api_key = ""

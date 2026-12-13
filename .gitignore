@@ -1,0 +1,28 @@
+# Build & runtime outputs
+build/
+out/
+tmp/
+assets/
+
+# Rust build artifacts
+tools-rust/target/
+
+# Sensitive credentials / attestation keyboxes
+**/keybox.xml
+keybox.xml
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# OS / editor
+.DS_Store
+*.swp
+*.swo
