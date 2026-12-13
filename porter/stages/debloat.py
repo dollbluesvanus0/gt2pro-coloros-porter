@@ -195,11 +195,42 @@ def _download_from_mirrors(
     min_bytes: int,
 ) -> bool:
     """Try downloading a valid APK from a sequence of fallback mirror URLs."""
+    curl_bin = shutil.which("curl")
+    ua = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     for url in urls:
         if not url:
             continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if curl_bin:
+            res = subprocess.run(
+                [
+                    curl_bin,
+                    "-fsSL",
+                    "--connect-timeout",
+                    "15",
+                    "--max-time",
+                    "60",
+                    "--retry",
+                    "2",
+                    "--retry-delay",
+                    "2",
+                    "-A",
+                    ua,
+                    "-o",
+                    str(dest),
+                    "--",
+                    url,
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=False,
+            )
+            if res.returncode == 0 and _is_valid_apk(dest, min_bytes=min_bytes):
+                return True
+            dest.unlink(missing_ok=True)
         try:
-            download_file(url, dest, verify_zip_archive=True, force=True)
+            download_file(url, dest, verify_zip_archive=True, force=True, timeout=60)
             if _is_valid_apk(dest, min_bytes=min_bytes):
                 return True
         except Exception as exc:
@@ -341,7 +372,11 @@ def stage_via(ctx: PortContext) -> Path | None:
                 min_bytes=500_000,
             )
         if not ok:
-            raise RuntimeError("Failed to download Via Browser APK")
+            ctx.log(
+                "Failed to download Via Browser APK from all mirrors; skipping optional Via preinstall",
+                level="WARN",
+            )
+            return None
         via_apk = dest
 
     installed = _install_apk_to_partition(ctx, via_apk, "Via", "product", "app")
@@ -385,7 +420,11 @@ def stage_play_store(ctx: PortContext) -> Path | None:
             mirrors.append("https://d.apkpure.com/b/APK/com.android.vending?version=latest")
             ok = _download_from_mirrors(ctx, dest, mirrors, min_bytes=5_000_000)
         if not ok:
-            raise RuntimeError("Failed to download Google Play Store (Phonesky.apk)")
+            ctx.log(
+                "Failed to download Google Play Store (Phonesky.apk) from all mirrors; skipping Play Store preinstall",
+                level="WARN",
+            )
+            return None
         phonesky_apk = dest
 
     for part in ("my_product", "product", "my_stock", "system/system", "system_ext"):

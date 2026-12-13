@@ -477,5 +477,25 @@ class TestOatPurgeAndPatchApps(unittest.TestCase):
             self.assertFalse((aod_apk.parent / "oat").exists())
 
 
+class TestOptionalPreinstallMirrorFallbacks(unittest.TestCase):
+    def test_stage_via_warns_and_returns_none_when_all_mirrors_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ctx = PortContext.from_work_dir(td)
+            ctx.ensure_dirs()
+            (ctx.port_images / "product").mkdir(parents=True)
+            logs: list[tuple[str, str]] = []
+            orig_log = ctx.log
+            ctx.log = lambda msg, level="INFO": (logs.append((level, msg)), orig_log(msg, level=level))  # type: ignore[assignment]
+
+            with mock.patch.object(debloat_stage, "_download_via_apkmirror", return_value=False), mock.patch.object(
+                debloat_stage, "_download_from_mirrors", return_value=False
+            ):
+                result = debloat_stage.stage_via(ctx)
+
+            self.assertIsNone(result)
+            self.assertTrue(any(lvl == "WARN" and "Via Browser" in msg for lvl, msg in logs))
+            self.assertFalse((ctx.port_images / "product" / "app" / "Via").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
