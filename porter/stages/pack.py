@@ -6,6 +6,7 @@ import datetime
 import os
 import re
 import shutil
+import subprocess
 import time
 import zipfile
 from collections.abc import Sequence
@@ -16,6 +17,7 @@ from pathlib import Path
 from porter.context import PortContext
 from porter.github import sha256_file, verify_zip
 from porter.stages.extract import GT2PRO_SUPER_SIZE
+from porter.tools.fs_patch import patch_file_contexts, patch_fs_config
 
 _EROFS_COMP_RE = re.compile(r"^[A-Za-z0-9,._-]+$")
 _FIXED_TIMESTAMP = "1648635685"
@@ -59,6 +61,33 @@ def _ensure_fs_configs(images_dir: Path, part: str) -> tuple[Path, Path]:
             encoding="utf-8",
         )
     return fs_cfg, file_ctx
+
+
+def _sync_partition_fs_metadata(
+    ctx: PortContext,
+    src_dir: Path,
+    fs_cfg: Path,
+    file_ctx: Path,
+) -> None:
+    """Ensure every file/dir inside ``src_dir`` has entries in fs_config and file_contexts."""
+    try:
+        ctx.run_rust_tool(
+            "rom-fs-patcher",
+            "patch-all",
+            str(src_dir),
+            str(fs_cfg),
+            str(file_ctx),
+            check=True,
+            quiet=True,
+        )
+        return
+    except (FileNotFoundError, subprocess.CalledProcessError) as exc:
+        ctx.log(
+            f"rom-fs-patcher unavailable for {src_dir.name} ({exc}); falling back to Python fs_patch",
+            level="DEBUG",
+        )
+    patch_fs_config(src_dir, fs_cfg)
+    patch_file_contexts(src_dir, file_ctx)
 
 
 def _pack_partition_erofs(
@@ -192,6 +221,7 @@ def _pack_all_partitions(ctx: PortContext, partitions: Sequence[str]) -> list[Pa
         src_dir = ctx.port_images / part
         out_img = ctx.port_images / f"{part}.img"
         fs_cfg, file_ctx = _ensure_fs_configs(ctx.port_images, part)
+        _sync_partition_fs_metadata(ctx, src_dir, fs_cfg, file_ctx)
         if ctx.config.repack_with_ext4:
             ctx.log(f"Packing {part}.img (EXT4)...", level="INFO")
             return _pack_partition_ext4(part, src_dir, out_img, fs_cfg, file_ctx, ctx)

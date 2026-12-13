@@ -326,6 +326,8 @@ class TestPackStage(unittest.TestCase):
             def fake_run_rust(subcmd: str, *args, **kwargs):
                 str_args = tuple(str(a) for a in args)
                 rust_cmds.append((subcmd, str_args))
+                if subcmd == "rom-fs-patcher":
+                    raise FileNotFoundError("simulate python fs_patch fallback")
                 ota_zip = Path(str_args[str_args.index("--ota-zip") + 1])
                 meta_file = Path(str_args[str_args.index("--metadata-file") + 1])
                 self.assertIn("pre-device=RED8ACL1", meta_file.read_text(encoding="utf-8"))
@@ -344,9 +346,9 @@ class TestPackStage(unittest.TestCase):
                 self.assertIn("-zlz4hc,12", cmd)
                 self.assertTrue(any(arg.startswith("--workers=") for arg in cmd))
 
-            self.assertEqual(len(rust_cmds), 1)
-            subcmd, rargs = rust_cmds[0]
-            self.assertEqual(subcmd, "payload-gen")
+            payload_cmds = [c for c in rust_cmds if c[0] == "payload-gen"]
+            self.assertEqual(len(payload_cmds), 1)
+            _, rargs = payload_cmds[0]
             self.assertIn("fast-xz", rargs)
 
             pkgs = ctx.extra["output_packages"]
@@ -398,6 +400,8 @@ class TestPackStage(unittest.TestCase):
                     Path(str_cmd[str_cmd.index("--output") + 1]).write_bytes(b"SUPER" * 64)
                 elif tool == "zstd":
                     Path(str_cmd[str_cmd.index("-o") + 1]).write_bytes(b"ZSTD" * 32)
+                elif tool == "coloros-tools" and len(str_cmd) >= 3 and str_cmd[1] == "rom-fs-patcher":
+                    pass
                 else:
                     raise AssertionError(f"Unexpected tool: {str_cmd}")
                 return subprocess.CompletedProcess(str_cmd, 0)
@@ -428,6 +432,30 @@ class TestPackStage(unittest.TestCase):
                 self.assertNotIn("device_code", sh_content)
 
             self.assertTrue((ctx.out_dir / "SHA256SUMS").is_file())
+
+    def test_pack_syncs_missing_fs_config_and_file_contexts_before_erofs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ctx = PortContext.from_work_dir(root, config=PortConfig(pack_method="ota", pack_jobs="1"))
+            ctx.ensure_dirs()
+            bruce_xml = ctx.port_images / "my_product" / "etc" / "extension" / "com.oplus.android-features-ext-bruce.xml"
+            bruce_xml.parent.mkdir(parents=True, exist_ok=True)
+            bruce_xml.write_text("<permissions/>\n", encoding="utf-8")
+
+            fs_cfg, file_ctx = pack_stage._ensure_fs_configs(ctx.port_images, "my_product")
+            self.assertNotIn("com.oplus.android-features-ext-bruce.xml", fs_cfg.read_text(encoding="utf-8"))
+
+            with mock.patch.object(ctx, "run_rust_tool", side_effect=FileNotFoundError("no rust bin")):
+                pack_stage._sync_partition_fs_metadata(ctx, ctx.port_images / "my_product", fs_cfg, file_ctx)
+
+            self.assertIn(
+                "my_product/etc/extension/com.oplus.android-features-ext-bruce.xml 0 0 0644",
+                fs_cfg.read_text(encoding="utf-8"),
+            )
+            self.assertIn(
+                r"/my_product/etc/extension/com\.oplus\.android-features-ext-bruce\.xml",
+                file_ctx.read_text(encoding="utf-8"),
+            )
 
 
 class TestUploadStage(unittest.TestCase):
