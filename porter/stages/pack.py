@@ -281,24 +281,88 @@ def _write_ota_metadata(ctx: PortContext, metadata_path: Path) -> None:
     metadata_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def _resolve_otatools_dir(ctx: PortContext) -> Path:
+    """Return ``otatools`` directory under ``ctx.work_dir`` or repo root."""
+    candidate = ctx.work_dir / "otatools"
+    if candidate.is_dir():
+        return candidate
+    repo_candidate = Path(__file__).resolve().parents[2] / "otatools"
+    if repo_candidate.is_dir():
+        return repo_candidate
+    return candidate
+
+
 def _write_dynamic_partitions_info(
     ctx: PortContext,
     logical_parts: Sequence[str],
     dyn_info_path: Path,
 ) -> None:
     super_size = ctx.super_size or GT2PRO_SUPER_SIZE
+    group_size = max(super_size - 1048576, 0)
     lines = [
+        f"super_partition_size={super_size}",
         "super_partition_groups=qti_dynamic_partitions",
-        f"super_qti_dynamic_partitions_group_size={super_size}",
+        f"super_qti_dynamic_partitions_group_size={group_size}",
         f"super_qti_dynamic_partitions_partition_list={' '.join(logical_parts)}",
         f"virtual_ab={'true' if ctx.is_ab_device else 'false'}",
+        "virtual_ab_compression=true",
     ]
     dyn_info_path.parent.mkdir(parents=True, exist_ok=True)
     dyn_info_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def _sign_ota_zip(
+    ctx: PortContext,
+    unsigned_zip: Path,
+    out_zip: Path,
+    *,
+    otatools_dir: Path | None = None,
+) -> bool:
+    """Whole-file sign an A/B OTA ZIP with AOSP ``signapk.jar`` + testkeys."""
+    ota_dir = otatools_dir if otatools_dir is not None else _resolve_otatools_dir(ctx)
+    signapk_jar = ota_dir / "framework" / "signapk.jar"
+    lib64_dir = ota_dir / "lib64"
+    cert_pem = ota_dir / "key" / "testkey.x509.pem"
+    key_pk8 = ota_dir / "key" / "testkey.pk8"
+    java_bin = shutil.which("java")
+
+    if not (
+        unsigned_zip.is_file()
+        and signapk_jar.is_file()
+        and cert_pem.is_file()
+        and key_pk8.is_file()
+        and java_bin
+    ):
+        return False
+
+    out_zip.parent.mkdir(parents=True, exist_ok=True)
+    out_zip.unlink(missing_ok=True)
+    env = dict(os.environ)
+    existing_ld = env.get("LD_LIBRARY_PATH", "")
+    env["LD_LIBRARY_PATH"] = f"{lib64_dir}:{existing_ld}" if existing_ld else str(lib64_dir)
+
+    ctx.log(f"Signing OTA ZIP with signapk.jar -> {out_zip.name}...", level="INFO")
+    ctx.run_cmd(
+        [
+            java_bin,
+            "-Xmx2048m",
+            f"-Djava.library.path={lib64_dir}",
+            "-jar",
+            signapk_jar,
+            "-w",
+            cert_pem,
+            key_pk8,
+            unsigned_zip,
+            out_zip,
+        ],
+        env=env,
+        check=True,
+    )
+    return out_zip.is_file() and out_zip.stat().st_size > 0
+
+
 def _pack_ota_zip(ctx: PortContext, logical_parts: Sequence[str]) -> Path:
-    """Generate an A/B OTA ZIP via ``coloros-tools payload-gen``."""
+    """Generate and sign an A/B OTA ZIP via ``coloros-tools payload-gen`` + ``signapk.jar``."""
     boot_parts = _stage_boot_firmware_images(ctx)
     all_parts = list(dict.fromkeys([*logical_parts, *boot_parts]))
     # Include only partitions whose .img exists
@@ -313,36 +377,56 @@ def _pack_ota_zip(ctx: PortContext, logical_parts: Sequence[str]) -> Path:
     _write_dynamic_partitions_info(ctx, logical_parts, dyn_info_file)
 
     out_zip = ctx.out_dir / f"{_build_package_stem(ctx, 'ota_full')}.zip"
+    unsigned_zip = out_zip.with_name(f"{out_zip.name}.unsigned.zip")
+    unsigned_zip.unlink(missing_ok=True)
     cpus = os.cpu_count() or 2
+
+    otatools_dir = _resolve_otatools_dir(ctx)
+    key_pk8 = otatools_dir / "key" / "testkey.pk8"
 
     ctx.log(
         f"Generating OTA ZIP via coloros-tools payload-gen "
         f"(compression={ctx.config.payload_compression}, pre_device={ctx.config.ota_pre_device})...",
         level="INFO",
     )
-    ctx.run_rust_tool(
-        "payload-gen",
+    pg_args: list[str | Path] = [
         "generate",
         "--images-dir",
         ctx.port_images,
         "--partitions",
         ",".join(available_parts),
-        "--compression",
-        ctx.config.payload_compression,
-        "--major-version",
-        "2",
-        "--minor-version",
-        "0",
-        "--threads",
-        str(cpus),
-        "--ota-zip",
-        out_zip,
-        "--metadata-file",
-        metadata_file,
-        "--dynamic-partitions-info",
-        dyn_info_file,
-        check=True,
+    ]
+    if key_pk8.is_file():
+        pg_args.extend(["--private-key", key_pk8])
+    pg_args.extend(
+        [
+            "--compression",
+            ctx.config.payload_compression,
+            "--major-version",
+            "2",
+            "--minor-version",
+            "0",
+            "--threads",
+            str(cpus),
+            "--ota-zip",
+            unsigned_zip,
+            "--metadata-file",
+            metadata_file,
+            "--dynamic-partitions-info",
+            dyn_info_file,
+        ]
     )
+
+    try:
+        ctx.run_rust_tool("payload-gen", *pg_args, check=True)
+        if not _sign_ota_zip(ctx, unsigned_zip, out_zip, otatools_dir=otatools_dir):
+            ctx.log(
+                "signapk.jar or Java unavailable; keeping unsigned OTA ZIP (recovery signature check may fail)",
+                level="WARN",
+            )
+            unsigned_zip.replace(out_zip)
+    finally:
+        unsigned_zip.unlink(missing_ok=True)
     return out_zip
 
 

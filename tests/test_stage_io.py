@@ -308,8 +308,15 @@ class TestPackStage(unittest.TestCase):
             ctx.super_size = 11274289152
             self._seed_partitions(ctx)
 
+            (root / "otatools" / "key").mkdir(parents=True, exist_ok=True)
+            (root / "otatools" / "key" / "testkey.pk8").write_bytes(b"PK8")
+            (root / "otatools" / "key" / "testkey.x509.pem").write_bytes(b"CERT")
+            (root / "otatools" / "framework").mkdir(parents=True, exist_ok=True)
+            (root / "otatools" / "framework" / "signapk.jar").write_bytes(b"JAR")
+
             erofs_cmds: list[list[str]] = []
             rust_cmds: list[tuple[str, tuple[str, ...]]] = []
+            sign_cmds: list[list[str]] = []
 
             def fake_resolve_tool(name: str) -> Path:
                 return Path(f"/fake/bin/{name}")
@@ -321,6 +328,12 @@ class TestPackStage(unittest.TestCase):
                     tmp_img = Path(str_cmd[-2])
                     tmp_img.write_bytes(b"EROFS" * 32)
                     return subprocess.CompletedProcess(str_cmd, 0)
+                if Path(str_cmd[0]).name == "java" and "-jar" in str_cmd:
+                    sign_cmds.append(str_cmd)
+                    unsigned_src = Path(str_cmd[-2])
+                    signed_dst = Path(str_cmd[-1])
+                    signed_dst.write_bytes(unsigned_src.read_bytes())
+                    return subprocess.CompletedProcess(str_cmd, 0)
                 raise AssertionError(f"Unexpected cmd: {str_cmd}")
 
             def fake_run_rust(subcmd: str, *args, **kwargs):
@@ -330,7 +343,12 @@ class TestPackStage(unittest.TestCase):
                     raise FileNotFoundError("simulate python fs_patch fallback")
                 ota_zip = Path(str_args[str_args.index("--ota-zip") + 1])
                 meta_file = Path(str_args[str_args.index("--metadata-file") + 1])
+                dyn_file = Path(str_args[str_args.index("--dynamic-partitions-info") + 1])
                 self.assertIn("pre-device=RED8ACL1", meta_file.read_text(encoding="utf-8"))
+                dyn_text = dyn_file.read_text(encoding="utf-8")
+                self.assertIn("super_partition_size=11274289152", dyn_text)
+                self.assertIn("super_qti_dynamic_partitions_group_size=11273240576", dyn_text)
+                self.assertIn("virtual_ab_compression=true", dyn_text)
                 _make_valid_zip(ota_zip, {"payload.bin": b"CrAU-fake"})
                 return subprocess.CompletedProcess([subcmd, *str_args], 0)
 
@@ -338,6 +356,7 @@ class TestPackStage(unittest.TestCase):
                 mock.patch.object(ctx, "resolve_tool", side_effect=fake_resolve_tool),
                 mock.patch.object(ctx, "run_cmd", side_effect=fake_run_cmd),
                 mock.patch.object(ctx, "run_rust_tool", side_effect=fake_run_rust),
+                mock.patch.object(pack_stage.shutil, "which", return_value="/usr/bin/java"),
             ):
                 pack_stage.STAGE.run(ctx)
 
@@ -350,6 +369,9 @@ class TestPackStage(unittest.TestCase):
             self.assertEqual(len(payload_cmds), 1)
             _, rargs = payload_cmds[0]
             self.assertIn("fast-xz", rargs)
+            self.assertIn("--private-key", rargs)
+            self.assertEqual(len(sign_cmds), 1)
+            self.assertIn("-w", sign_cmds[0])
 
             pkgs = ctx.extra["output_packages"]
             self.assertEqual(len(pkgs), 1)
