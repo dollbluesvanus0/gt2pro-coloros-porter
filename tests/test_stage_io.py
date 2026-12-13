@@ -198,6 +198,39 @@ class TestExtractStage(unittest.TestCase):
             self.assertTrue(ctx.is_64bit_only)
             self.assertEqual(ctx.super_size, 11274289152)
 
+    def test_detect_rom_metadata_prefers_manifest_over_ossi(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ctx = PortContext.from_work_dir(td)
+            ctx.ensure_dirs()
+            (ctx.base_images / "vendor").mkdir(parents=True, exist_ok=True)
+            (ctx.base_images / "vendor" / "build.prop").write_text(
+                "ro.product.vendor.device=ossi\n"
+                "ro.product.vendor.model=ossi\n"
+                "ro.vendor.build.version.release=11\n"
+                "ro.vendor.build.version.sdk=30\n",
+                encoding="utf-8",
+            )
+            (ctx.base_images / "my_manifest").mkdir(parents=True, exist_ok=True)
+            (ctx.base_images / "my_manifest" / "build.prop").write_text(
+                "ro.product.device=RE547F\n"
+                "ro.product.model=RMX3300\n",
+                encoding="utf-8",
+            )
+            (ctx.base_images / "system" / "system").mkdir(parents=True, exist_ok=True)
+            (ctx.base_images / "system" / "system" / "build.prop").write_text(
+                "ro.build.version.release=15\n"
+                "ro.system.build.version.sdk=35\n",
+                encoding="utf-8",
+            )
+
+            extract_stage.detect_rom_metadata(ctx)
+
+            self.assertEqual(ctx.base_device, "RE547F")
+            self.assertEqual(ctx.base_product_device, "RMX3300")
+            self.assertEqual(ctx.base_android_version, "15")
+            self.assertEqual(ctx.base_android_sdk, 35)
+            self.assertEqual(ctx.super_size, 11274289152)
+
     def test_extract_stage_merges_donor_second_and_base_partitions(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

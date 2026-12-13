@@ -211,18 +211,30 @@ def resolve_super_size(*device_names: str) -> int:
     return 0
 
 
+def _first_non_generic(values: Sequence[str | None]) -> str:
+    """Return the first non-empty string preferring concrete device names over ``'ossi'``."""
+    fallback = ""
+    for val in values:
+        cleaned = (val or "").strip()
+        if not cleaned:
+            continue
+        if cleaned.lower() != "ossi":
+            return cleaned
+        if not fallback:
+            fallback = cleaned
+    return fallback
+
+
 def detect_rom_metadata(ctx: PortContext) -> None:
     """Populate ROM metadata fields on ``ctx`` from unpacked base/port ``build.prop`` files."""
-    base_props = _collect_props(
+    manifest_props = parse_build_prop(ctx.base_images / "my_manifest" / "build.prop")
+    base_sys_props = _collect_props(
         ctx.base_images,
-        (
-            "vendor/build.prop",
-            "odm/build.prop",
-            "odm/etc/build.prop",
-            "system/system/build.prop",
-            "system/build.prop",
-            "my_manifest/build.prop",
-        ),
+        ("system/system/build.prop", "system/build.prop"),
+    )
+    base_vendor_props = _collect_props(
+        ctx.base_images,
+        ("odm/build.prop", "odm/etc/build.prop", "vendor/build.prop"),
     )
     port_props = _collect_props(
         ctx.port_images,
@@ -237,32 +249,48 @@ def detect_rom_metadata(ctx: PortContext) -> None:
         ),
     )
 
-    base_dev = (
-        base_props.get("ro.product.vendor.device")
-        or base_props.get("ro.product.odm.device")
-        or base_props.get("ro.product.device")
+    base_dev = _first_non_generic(
+        (
+            manifest_props.get("ro.product.device"),
+            manifest_props.get("ro.product.vendor.device"),
+            base_vendor_props.get("ro.product.odm.device"),
+            base_vendor_props.get("ro.product.vendor.device"),
+            base_vendor_props.get("ro.product.device"),
+            base_sys_props.get("ro.product.system.device"),
+            base_sys_props.get("ro.product.device"),
+        )
     )
     if base_dev:
         ctx.base_device = base_dev
 
-    base_model = (
-        base_props.get("ro.product.vendor.model")
-        or base_props.get("ro.product.odm.model")
-        or base_props.get("ro.product.model")
+    base_model = _first_non_generic(
+        (
+            manifest_props.get("ro.product.model"),
+            manifest_props.get("ro.product.vendor.model"),
+            base_vendor_props.get("ro.product.odm.model"),
+            base_vendor_props.get("ro.product.vendor.model"),
+            base_vendor_props.get("ro.product.model"),
+            base_sys_props.get("ro.product.system.model"),
+            base_sys_props.get("ro.product.model"),
+        )
     )
     if base_model:
         ctx.base_product_device = base_model
 
     base_ver = (
-        base_props.get("ro.vendor.build.version.release")
-        or base_props.get("ro.build.version.release")
+        base_sys_props.get("ro.build.version.release")
+        or base_sys_props.get("ro.system.build.version.release")
+        or base_vendor_props.get("ro.vendor.build.version.release")
+        or base_vendor_props.get("ro.build.version.release")
     )
     if base_ver:
         ctx.base_android_version = base_ver
 
     base_sdk = (
-        base_props.get("ro.vendor.build.version.sdk")
-        or base_props.get("ro.build.version.sdk")
+        base_sys_props.get("ro.system.build.version.sdk")
+        or base_sys_props.get("ro.build.version.sdk")
+        or base_vendor_props.get("ro.vendor.build.version.sdk")
+        or base_vendor_props.get("ro.build.version.sdk")
     )
     if base_sdk and base_sdk.isdigit():
         ctx.base_android_sdk = int(base_sdk)
@@ -356,10 +384,10 @@ class ExtractStage:
 
         ctx.ensure_dirs()
 
-        # 1. Extract base ROM images & unpack base vendor/odm/vendor_dlkm (+ metadata partitions)
+        # 1. Extract base ROM images & unpack base vendor/odm/vendor_dlkm (+ metadata/VNDK partitions)
         ctx.log(f"Extracting base ROM: {base_zip_path.name}", level="INFO")
         base_imgs = _extract_images_from_zip(base_zip_path, ctx.base_images, ctx)
-        base_unpack_set = set(BASE_KEEP_PARTITIONS) | {"my_manifest", "my_product"}
+        base_unpack_set = set(BASE_KEEP_PARTITIONS) | {"my_manifest", "my_product", "system_ext", "system"}
         _unpack_images_concurrently(base_imgs, ctx.base_images, ctx, allowed_names=base_unpack_set)
 
         # 2. Extract donor ROM images & unpack donor partitions

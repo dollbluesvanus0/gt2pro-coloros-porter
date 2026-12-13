@@ -112,6 +112,7 @@ jobs:
             android-sdk-libsparse-utils \
             python3-requests \
             python3-tqdm
+          sudo apt-get install -y --no-install-recommends aapt apksigner || true
 
           need_playwright=0
           for url in "$BASE_ROM_URL" "$PORT_ROM_URL" "$SECOND_PORT_ROM_URL"; do

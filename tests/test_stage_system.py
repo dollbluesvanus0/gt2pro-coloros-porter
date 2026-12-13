@@ -497,5 +497,142 @@ class TestOptionalPreinstallMirrorFallbacks(unittest.TestCase):
             self.assertFalse((ctx.port_images / "product" / "app" / "Via").exists())
 
 
+class TestBootCompatAndBaseMerge(unittest.TestCase):
+    def test_backfill_vndk_apex_copies_from_base(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ctx = PortContext.from_work_dir(td)
+            ctx.ensure_dirs()
+            (ctx.port_images / "vendor").mkdir(parents=True)
+            (ctx.port_images / "vendor" / "build.prop").write_text("ro.vndk.version=31\n", encoding="utf-8")
+            (ctx.port_images / "system_ext" / "apex").mkdir(parents=True)
+            base_apex = ctx.base_images / "system_ext" / "apex" / "com.android.vndk.v31.apex"
+            base_apex.parent.mkdir(parents=True)
+            base_apex.write_bytes(b"VNDK31")
+
+            self.assertTrue(patch_system_stage.backfill_vndk_apex(ctx))
+            port_apex = ctx.port_images / "system_ext" / "apex" / "com.android.vndk.v31.apex"
+            self.assertTrue(port_apex.is_file())
+            self.assertEqual(port_apex.read_bytes(), b"VNDK31")
+
+    def test_merge_base_my_product_and_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ctx = PortContext.from_work_dir(td, base_android_version="15", port_android_version="17")
+            ctx.ensure_dirs()
+
+            (ctx.base_images / "my_manifest").mkdir(parents=True)
+            (ctx.base_images / "my_manifest" / "build.prop").write_text(
+                "ro.oplus.version.my_manifest=RMX3300_11\n"
+                "ro.product.device=RE547F\n"
+                "ro.product.model=RMX3300\n"
+                "ro.vendor.oplus.market.name=realme GT2 Pro\n",
+                encoding="utf-8",
+            )
+            (ctx.port_images / "my_manifest").mkdir(parents=True)
+            (ctx.port_images / "my_manifest" / "build.prop").write_text(
+                "ro.oplus.version.my_manifest=PJF110_11\n"
+                "ro.build.display.id=PJF110_17.0.0.1\n"
+                "ro.product.device=OP5D0DL1\n"
+                "ro.product.model=PJF110\n"
+                "ro.vendor.oplus.market.name=Donor Phone\n",
+                encoding="utf-8",
+            )
+
+            base_mp = ctx.base_images / "my_product"
+            (base_mp / "vendor" / "etc").mkdir(parents=True)
+            (base_mp / "vendor" / "etc" / "media_profiles.xml").write_text("<base/>\n", encoding="utf-8")
+            (base_mp / "build.prop").write_text(
+                "ro.oplus.image.my_product.type=RMX3300\n"
+                "ro.sf.lcd_density=480\n",
+                encoding="utf-8",
+            )
+
+            port_mp = ctx.port_images / "my_product"
+            (port_mp / "etc" / "extension").mkdir(parents=True)
+            (port_mp / "etc" / "extension" / "sys_game_manager_config.json").write_text("{}\n", encoding="utf-8")
+            (port_mp / "build.prop").write_text(
+                "ro.oplus.image.my_product.type=PJF110\n"
+                "ro.vendor.mtk=1\n"
+                "ro.oplus.mtk.foo=true\n"
+                "ro.build.version.oplusrom=V17.0.0\n",
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(ctx, "resolve_tool", side_effect=FileNotFoundError):
+                patch_system_stage.merge_base_my_product_and_manifest(ctx)
+
+            mp_text = (port_mp / "build.prop").read_text(encoding="utf-8")
+            bruce_text = (port_mp / "etc" / "bruce" / "build.prop").read_text(encoding="utf-8")
+            self.assertIn("ro.oplus.image.my_product.type=RMX3300", mp_text)
+            self.assertIn("import /mnt/vendor/my_product/etc/bruce/build.prop", mp_text)
+            self.assertIn("#ro.vendor.mtk=1", bruce_text)
+            self.assertIn("#ro.oplus.mtk.foo=true", bruce_text)
+            self.assertIn("ro.build.version.oplusrom=V17.0.0", bruce_text)
+            self.assertTrue((port_mp / "vendor" / "etc" / "media_profiles.xml").is_file())
+            self.assertFalse((port_mp / "etc" / "extension" / "sys_game_manager_config.json").exists())
+            manifest_text = (ctx.port_images / "my_manifest" / "build.prop").read_text(encoding="utf-8")
+            self.assertIn("ro.build.display.id=RMX3300_17.0.0.1", manifest_text)
+            self.assertIn("ro.vendor.oplus.market.name=realme GT2 Pro", manifest_text)
+
+    def test_patch_legacy_vendor_sepolicy_and_contexts(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ctx = PortContext.from_work_dir(td, base_android_version="15", port_android_version="17")
+            ctx.ensure_dirs()
+            img = ctx.port_images
+
+            plat_cil = img / "system" / "system" / "etc" / "selinux" / "plat_sepolicy.cil"
+            plat_cil.parent.mkdir(parents=True)
+            plat_cil.write_text("(class netlink_route_socket (read write nlmsg))\n", encoding="utf-8")
+
+            vendor_cil = img / "vendor" / "etc" / "selinux" / "vendor_sepolicy.cil"
+            vendor_cil.parent.mkdir(parents=True)
+            vendor_cil.write_text("(type vendor_netmgrd)\n", encoding="utf-8")
+
+            vfc = img / "config" / "vendor_file_contexts"
+            vfc.write_text(
+                "/vendor/overlay/FrameworksResTarget_Vendor.apk u:object_r:vendor_file:s0\n",
+                encoding="utf-8",
+            )
+
+            patch_system_stage.patch_legacy_vendor_sepolicy_and_contexts(ctx)
+
+            vcil_text = vendor_cil.read_text(encoding="utf-8")
+            self.assertIn("(allow vendor_netmgrd self (netlink_route_socket (nlmsg)))", vcil_text)
+            self.assertIn("(allowx vendor_netmgrd self (nlmsg netlink_route_socket ((range 0x10 0x7a))))", vcil_text)
+
+            vfc_text = vfc.read_text(encoding="utf-8")
+            self.assertIn(
+                "/vendor/overlay/FrameworksResTarget_Vendor.apk u:object_r:vendor_overlay_file:s0",
+                vfc_text,
+            )
+            self.assertIn("/vendor/overlay(/.*)? u:object_r:vendor_overlay_file:s0", vfc_text)
+            self.assertIn("/dev/ion u:object_r:ion_device:s0", vfc_text)
+
+    def test_patch_legacy_init_and_seccomp(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ctx = PortContext.from_work_dir(td, base_android_version="15", port_android_version="17")
+            ctx.ensure_dirs()
+            img = ctx.port_images
+
+            init_rc = img / "system" / "system" / "etc" / "init" / "hw" / "init.rc"
+            init_rc.parent.mkdir(parents=True)
+            init_rc.write_text("    exec_start dump_storaged_appio\n", encoding="utf-8")
+
+            qspm = img / "vendor" / "etc" / "seccomp_policy" / "qspm.policy"
+            qspm.parent.mkdir(parents=True)
+            qspm.write_text("renameat: 1\n", encoding="utf-8")
+
+            atfwd = img / "vendor" / "etc" / "seccomp_policy" / "atfwd@2.0.policy"
+            atfwd.write_text("read: 1\n", encoding="utf-8")
+
+            patch_system_stage.patch_legacy_init_and_seccomp(ctx)
+
+            self.assertIn("# Disabled for enforcing port builds: exec_start dump_storaged_appio", init_rc.read_text(encoding="utf-8"))
+            self.assertIn("renameat2: 1", qspm.read_text(encoding="utf-8"))
+            atfwd_text = atfwd.read_text(encoding="utf-8")
+            self.assertIn("getid: 1", atfwd_text)
+            self.assertIn("gettid: 1", atfwd_text)
+            self.assertIn("setpriority: 1", atfwd_text)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -207,13 +207,13 @@ def _download_from_mirrors(
                     curl_bin,
                     "-fsSL",
                     "--connect-timeout",
-                    "15",
+                    "10",
                     "--max-time",
-                    "60",
+                    "30",
                     "--retry",
-                    "2",
+                    "1",
                     "--retry-delay",
-                    "2",
+                    "1",
                     "-A",
                     ua,
                     "-o",
@@ -230,7 +230,7 @@ def _download_from_mirrors(
                 return True
             dest.unlink(missing_ok=True)
         try:
-            download_file(url, dest, verify_zip_archive=True, force=True, timeout=60)
+            download_file(url, dest, verify_zip_archive=True, force=True, timeout=30)
             if _is_valid_apk(dest, min_bytes=min_bytes):
                 return True
         except Exception as exc:
