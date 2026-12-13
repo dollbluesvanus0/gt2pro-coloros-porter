@@ -528,6 +528,9 @@ class TestPackStage(unittest.TestCase):
                 if Path(str_cmd[0]).name == "mkfs.erofs":
                     Path(str_cmd[-2]).write_bytes(b"EROFS" * 16)
                     return subprocess.CompletedProcess(str_cmd, 0)
+                if Path(str_cmd[0]).name == "java":
+                    Path(str_cmd[-1]).write_bytes(Path(str_cmd[-2]).read_bytes())
+                    return subprocess.CompletedProcess(str_cmd, 0)
                 raise AssertionError(f"Unexpected cmd: {str_cmd}")
 
             def fake_run_rust(subcmd: str, *args, **kwargs):
