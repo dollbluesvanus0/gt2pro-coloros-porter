@@ -552,6 +552,51 @@ class TestPackStage(unittest.TestCase):
             self.assertEqual(len(ctx.extra["output_packages"]), 1)
 
 
+    def test_pack_method_dsu_builds_only_dsu_zip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = PortConfig(pack_method="dsu", pack_dsu=True, pack_jobs="1")
+            ctx = PortContext.from_work_dir(root, config=cfg)
+            self._seed_partitions(ctx)
+            dlkm_dir = ctx.port_images / "vendor_dlkm"
+            dlkm_dir.mkdir(parents=True, exist_ok=True)
+            (dlkm_dir / "hello.txt").write_text("dlkm", encoding="utf-8")
+
+            packed_imgs: list[str] = []
+
+            def fake_resolve_tool(name: str) -> Path:
+                return Path(f"/fake/bin/{name}")
+
+            def fake_run_cmd(cmd, **kwargs):
+                str_cmd = [str(c) for c in cmd]
+                if Path(str_cmd[0]).name == "mkfs.erofs":
+                    img_path = Path(str_cmd[-2])
+                    packed_imgs.append(img_path.name)
+                    img_path.write_bytes(b"EROFS" * 16)
+                    return subprocess.CompletedProcess(str_cmd, 0)
+                raise AssertionError(f"Unexpected cmd: {str_cmd}")
+
+            def fake_run_rust(subcmd: str, *args, **kwargs):
+                if subcmd == "rom-fs-patcher":
+                    raise FileNotFoundError("fallback")
+                raise AssertionError(f"Unexpected rust tool call: {subcmd} {args}")
+
+            with (
+                mock.patch.object(ctx, "resolve_tool", side_effect=fake_resolve_tool),
+                mock.patch.object(ctx, "run_cmd", side_effect=fake_run_cmd),
+                mock.patch.object(ctx, "run_rust_tool", side_effect=fake_run_rust),
+            ):
+                pack_stage.STAGE.run(ctx)
+
+            self.assertFalse((ctx.port_images / "vendor_dlkm.img").exists())
+            self.assertEqual(ctx.extra["output_packages"], [ctx.out_dir / "dsu.zip"])
+            with zipfile.ZipFile(ctx.out_dir / "dsu.zip", "r") as zf:
+                self.assertEqual(set(zf.namelist()), {"system.img", "vendor.img"})
+            sums = (ctx.out_dir / "SHA256SUMS").read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(sums), 1)
+            self.assertTrue(sums[0].endswith("  dsu.zip"))
+
+
 class TestUploadStage(unittest.TestCase):
     def test_upload_skips_when_api_key_empty(self) -> None:
         with tempfile.TemporaryDirectory() as td:

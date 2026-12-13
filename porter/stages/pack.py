@@ -603,21 +603,32 @@ class PackStage:
     def run(self, ctx: PortContext) -> None:
         ctx.ensure_dirs()
 
-        logical_parts = _discover_pack_partitions(ctx)
-        if logical_parts:
-            _pack_all_partitions(ctx, logical_parts)
-
         method = ctx.config.pack_method.strip().lower()
-        if method == "ota":
-            out_zip = _pack_ota_zip(ctx, logical_parts)
-        elif method == "fastboot":
-            out_zip = _pack_fastboot_zip(ctx, logical_parts)
-        else:
+        if method not in {"ota", "fastboot", "dsu"}:
             raise ValueError(f"Unsupported pack_method: {method!r}")
 
+        logical_parts = _discover_pack_partitions(ctx)
+        parts_to_pack = (
+            [p for p in logical_parts if p in _DSU_CORE_PARTITIONS or p.startswith("my_")]
+            if method == "dsu"
+            else list(logical_parts)
+        )
+        if parts_to_pack:
+            _pack_all_partitions(ctx, parts_to_pack)
+
+        if method == "ota":
+            out_zip = _pack_ota_zip(ctx, parts_to_pack)
+        elif method == "fastboot":
+            out_zip = _pack_fastboot_zip(ctx, parts_to_pack)
+        else:
+            dsu_zip = _pack_dsu_zip(ctx, parts_to_pack)
+            if dsu_zip is None:
+                raise RuntimeError("No DSU partition images found to build dsu.zip")
+            out_zip = dsu_zip
+
         packages: list[Path] = [out_zip]
-        if ctx.config.pack_dsu:
-            dsu_zip = _pack_dsu_zip(ctx, logical_parts)
+        if method != "dsu" and ctx.config.pack_dsu:
+            dsu_zip = _pack_dsu_zip(ctx, parts_to_pack)
             if dsu_zip is not None:
                 packages.append(dsu_zip)
 

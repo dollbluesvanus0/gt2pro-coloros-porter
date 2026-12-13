@@ -116,7 +116,7 @@ Manual `workflow_dispatch` workflow that builds `coloros-tools`, validates pre-f
 | `second_port_rom_url` | `""` | Optional second donor ROM URL |
 | `port_parts` | `""` | Override ported partitions (empty keeps `port.toml` defaults) |
 | `runner` | `ubuntu-24.04` | `ubuntu-24.04` or `self-hosted` |
-| `pack_method` | `ota` | `ota` or `fastboot` |
+| `pack_method` | `ota` | `ota`, `fastboot`, or `dsu` |
 | `ota_pre_device` | `RED8ACL1` | OTA metadata `pre-device` assertion |
 | `kernel_release_tag` | `latest` | Kernel release tag (`latest`, tag, or `local`) |
 | `enable_play_integrity_preset` | `true` | Bundle `susfs4ksu` + `ReZygisk` + `PlayIntegrityFork` |

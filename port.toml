@@ -27,7 +27,7 @@ port_parts = [
 ]
 
 [pack]
-# Packaging method: "ota" (Recovery payload.bin ZIP) or "fastboot" (super.zst + flash scripts)
+# Packaging method: "ota" (Recovery payload.bin ZIP), "fastboot" (super.zst + flash scripts), or "dsu" (dsu.zip only)
 pack_method = "ota"
 # Also package and upload dsu.zip containing my_*.img, system, system_ext, product, vendor, odm
 pack_dsu = true

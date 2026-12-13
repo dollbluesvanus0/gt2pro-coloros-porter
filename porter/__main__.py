@@ -54,9 +54,9 @@ def build_parser() -> argparse.ArgumentParser:
     pack_group = parser.add_argument_group("Packing & OTA")
     pack_group.add_argument(
         "--pack-method",
-        choices=("ota", "fastboot"),
+        choices=("ota", "fastboot", "dsu"),
         default=None,
-        help="Output package format (ota or fastboot)",
+        help="Output package format (ota, fastboot, or dsu)",
     )
     pack_group.add_argument(
         "--ota-engine",

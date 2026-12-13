@@ -32,7 +32,7 @@ DEFAULT_PORT_PARTS: tuple[str, ...] = (
     "my_preload",
 )
 
-VALID_PACK_METHODS = frozenset({"ota", "fastboot"})
+VALID_PACK_METHODS = frozenset({"ota", "fastboot", "dsu"})
 VALID_OTA_ENGINES = frozenset({"auto", "rust", "delta", "stock"})
 VALID_PAYLOAD_COMPRESSIONS = frozenset({"fast-xz", "xz", "bz2", "none"})
 
