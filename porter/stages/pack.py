@@ -33,6 +33,7 @@ _BOOT_FIRMWARE_IMAGES: tuple[str, ...] = (
     "vbmeta_vendor.img",
 )
 _MIN_EXT4_MARGIN_BYTES = 32 * 1024 * 1024  # 32 MiB
+_DSU_CORE_PARTITIONS = frozenset({"system", "system_ext", "product", "vendor", "odm"})
 
 
 def _dir_size_bytes(path: Path) -> int:
@@ -552,6 +553,39 @@ def _pack_fastboot_zip(ctx: PortContext, logical_parts: Sequence[str]) -> Path:
     return out_zip
 
 
+def _select_dsu_partitions(images_dir: Path, logical_parts: Sequence[str]) -> list[str]:
+    """Return sorted DSU partition names (``my_*``, ``system``, ``system_ext``, ``product``, ``vendor``, ``odm``)."""
+    candidates = set(logical_parts) | {
+        p.stem for p in images_dir.glob("*.img") if p.is_file()
+    }
+    selected = [
+        part
+        for part in sorted(candidates)
+        if (part in _DSU_CORE_PARTITIONS or part.startswith("my_"))
+        and (images_dir / f"{part}.img").is_file()
+    ]
+    return selected
+
+
+def _pack_dsu_zip(ctx: PortContext, logical_parts: Sequence[str]) -> Path | None:
+    """Bundle DSU-compatible partition images into ``out/dsu.zip``."""
+    dsu_parts = _select_dsu_partitions(ctx.port_images, logical_parts)
+    if not dsu_parts:
+        ctx.log("No DSU partition images found; skipping dsu.zip", level="WARN")
+        return None
+
+    dsu_zip = ctx.out_dir / "dsu.zip"
+    dsu_zip.unlink(missing_ok=True)
+    ctx.log(
+        f"Packaging DSU archive {dsu_zip.name} ({len(dsu_parts)} partitions: {', '.join(dsu_parts)})...",
+        level="INFO",
+    )
+    with zipfile.ZipFile(dsu_zip, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
+        for part in dsu_parts:
+            zf.write(ctx.port_images / f"{part}.img", arcname=f"{part}.img")
+    return dsu_zip
+
+
 def _write_sha256sums(out_dir: Path, packages: Sequence[Path]) -> Path:
     sums_path = out_dir / "SHA256SUMS"
     lines = [f"{sha256_file(pkg)}  {pkg.name}" for pkg in packages]
@@ -561,10 +595,10 @@ def _write_sha256sums(out_dir: Path, packages: Sequence[Path]) -> Path:
 
 @dataclass(frozen=True)
 class PackStage:
-    """Pack modified partitions and assemble verified OTA or fastboot ZIP + SHA256SUMS."""
+    """Pack modified partitions and assemble verified OTA/fastboot + DSU ZIPs + SHA256SUMS."""
 
     name: str = "pack"
-    description: str = "Repack partitions and build verified OTA/fastboot package"
+    description: str = "Repack partitions and build verified OTA/fastboot and DSU packages"
 
     def run(self, ctx: PortContext) -> None:
         ctx.ensure_dirs()
@@ -581,11 +615,21 @@ class PackStage:
         else:
             raise ValueError(f"Unsupported pack_method: {method!r}")
 
-        verify_zip(out_zip)
-        sums_file = _write_sha256sums(ctx.out_dir, [out_zip])
-        ctx.extra["output_packages"] = [out_zip]
+        packages: list[Path] = [out_zip]
+        if ctx.config.pack_dsu:
+            dsu_zip = _pack_dsu_zip(ctx, logical_parts)
+            if dsu_zip is not None:
+                packages.append(dsu_zip)
+
+        for pkg in packages:
+            verify_zip(pkg)
+        sums_file = _write_sha256sums(ctx.out_dir, packages)
+        ctx.extra["output_packages"] = packages
         ctx.extra["sha256sums"] = sums_file
-        ctx.log(f"Package ready: {out_zip} (checksums: {sums_file})", level="INFO")
+        ctx.log(
+            f"Package(s) ready: {', '.join(str(p) for p in packages)} (checksums: {sums_file})",
+            level="INFO",
+        )
 
 
 STAGE = PackStage()

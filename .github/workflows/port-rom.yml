@@ -37,6 +37,11 @@ on:
         options:
           - ota
           - fastboot
+      pack_dsu:
+        description: "Also package and upload dsu.zip (my_*.img, system, system_ext, product, vendor, odm)"
+        required: false
+        default: true
+        type: boolean
       ota_pre_device:
         description: "OTA metadata pre-device assertion"
         required: false
@@ -158,6 +163,7 @@ jobs:
           PORT_SECOND_PORT_ROM_URL: ${{ inputs.second_port_rom_url }}
           INPUT_PORT_PARTS: ${{ inputs.port_parts }}
           PORT_PACK_METHOD: ${{ inputs.pack_method }}
+          PORT_PACK_DSU: ${{ inputs.pack_dsu }}
           PORT_OTA_PRE_DEVICE: ${{ inputs.ota_pre_device }}
           PORT_KERNEL_RELEASE_TAG: ${{ inputs.kernel_release_tag }}
           PORT_ENABLE_PLAY_INTEGRITY_PRESET: ${{ inputs.enable_play_integrity_preset }}

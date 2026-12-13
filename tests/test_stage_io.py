@@ -374,11 +374,16 @@ class TestPackStage(unittest.TestCase):
             self.assertIn("-w", sign_cmds[0])
 
             pkgs = ctx.extra["output_packages"]
-            self.assertEqual(len(pkgs), 1)
+            self.assertEqual(len(pkgs), 2)
             self.assertTrue(pkgs[0].is_file())
+            self.assertEqual(pkgs[1].name, "dsu.zip")
+            self.assertTrue(pkgs[1].is_file())
 
-            sums = (ctx.out_dir / "SHA256SUMS").read_text(encoding="utf-8").strip()
-            self.assertEqual(sums, f"{sha256_file(pkgs[0])}  {pkgs[0].name}")
+            sums = (ctx.out_dir / "SHA256SUMS").read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(
+                sums,
+                [f"{sha256_file(p)}  {p.name}" for p in pkgs],
+            )
 
     def test_pack_fastboot_ext4_bundles_flash_scripts(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -478,6 +483,70 @@ class TestPackStage(unittest.TestCase):
                 r"/my_product/etc/extension/com\.oplus\.android-features-ext-bruce\.xml",
                 file_ctx.read_text(encoding="utf-8"),
             )
+
+    def test_pack_dsu_zip_includes_only_expected_partitions(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = PortConfig(pack_method="ota", pack_dsu=True, pack_jobs="1")
+            ctx = PortContext.from_work_dir(root, config=cfg)
+            ctx.ensure_dirs()
+
+            included = (
+                "system",
+                "system_ext",
+                "product",
+                "vendor",
+                "odm",
+                "my_product",
+                "my_stock",
+                "my_manifest",
+            )
+            excluded = ("vendor_dlkm", "boot", "dtbo", "vbmeta", "super")
+            for part in (*included, *excluded):
+                (ctx.port_images / f"{part}.img").write_bytes(f"IMG-{part}".encode("utf-8"))
+
+            dsu_zip = pack_stage._pack_dsu_zip(ctx, [*included, "vendor_dlkm"])
+            self.assertIsNotNone(dsu_zip)
+            assert dsu_zip is not None
+            self.assertEqual(dsu_zip.name, "dsu.zip")
+            with zipfile.ZipFile(dsu_zip, "r") as zf:
+                names = set(zf.namelist())
+            self.assertEqual(names, {f"{p}.img" for p in included})
+
+    def test_pack_dsu_disabled_skips_dsu_zip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = PortConfig(pack_method="ota", pack_dsu=False, pack_jobs="1")
+            ctx = PortContext.from_work_dir(root, config=cfg)
+            self._seed_partitions(ctx)
+
+            def fake_resolve_tool(name: str) -> Path:
+                return Path(f"/fake/bin/{name}")
+
+            def fake_run_cmd(cmd, **kwargs):
+                str_cmd = [str(c) for c in cmd]
+                if Path(str_cmd[0]).name == "mkfs.erofs":
+                    Path(str_cmd[-2]).write_bytes(b"EROFS" * 16)
+                    return subprocess.CompletedProcess(str_cmd, 0)
+                raise AssertionError(f"Unexpected cmd: {str_cmd}")
+
+            def fake_run_rust(subcmd: str, *args, **kwargs):
+                str_args = tuple(str(a) for a in args)
+                if subcmd == "rom-fs-patcher":
+                    raise FileNotFoundError("fallback")
+                ota_zip = Path(str_args[str_args.index("--ota-zip") + 1])
+                _make_valid_zip(ota_zip, {"payload.bin": b"CrAU-fake"})
+                return subprocess.CompletedProcess([subcmd, *str_args], 0)
+
+            with (
+                mock.patch.object(ctx, "resolve_tool", side_effect=fake_resolve_tool),
+                mock.patch.object(ctx, "run_cmd", side_effect=fake_run_cmd),
+                mock.patch.object(ctx, "run_rust_tool", side_effect=fake_run_rust),
+            ):
+                pack_stage.STAGE.run(ctx)
+
+            self.assertFalse((ctx.out_dir / "dsu.zip").exists())
+            self.assertEqual(len(ctx.extra["output_packages"]), 1)
 
 
 class TestUploadStage(unittest.TestCase):

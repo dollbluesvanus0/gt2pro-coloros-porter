@@ -92,6 +92,7 @@ class PortConfig:
 
     # Packing & OTA settings
     pack_method: str = "ota"
+    pack_dsu: bool = True
     ota_pre_device: str = "RED8ACL1"
     ota_engine: str = "auto"
     erofs_compression: str = "lz4hc,12"

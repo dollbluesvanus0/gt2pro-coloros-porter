@@ -29,6 +29,8 @@ port_parts = [
 [pack]
 # Packaging method: "ota" (Recovery payload.bin ZIP) or "fastboot" (super.zst + flash scripts)
 pack_method = "ota"
+# Also package and upload dsu.zip containing my_*.img, system, system_ext, product, vendor, odm
+pack_dsu = true
 # OTA metadata pre-device assertion for Realme GT 2 Pro
 ota_pre_device = "RED8ACL1"
 # OTA payload engine: "auto" | "rust" | "delta" | "stock"
